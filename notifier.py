@@ -56,14 +56,32 @@ class Notifier:
             for ch in c.get("channels", ["email"]):
                 self._deliver(cid, c, ch, subject, body)
 
-    def send_admin(self, subject, body, exclude=()):
+    @staticmethod
+    def admin_channels(c, mode="all"):
+        """Which of a person's channels a system message uses.
+
+        all          every channel they ticked
+        quiet        skip email (Telegram/ntfy only), unless email is all they have
+        email_extra  only email, and only for people quiet mode skipped it for
+        """
+        chans = list(c.get("channels", ["email"]))
+        if mode == "all":
+            return chans
+        chat = [ch for ch in chans if ch != "email"]
+        if mode == "quiet":
+            return chat or chans
+        if mode == "email_extra":
+            return ["email"] if chat and "email" in chans else []
+        raise ValueError(f"unknown mode {mode!r}")
+
+    def send_admin(self, subject, body, exclude=(), mode="all"):
         """System messages (health problems) to everyone marked for health alerts."""
         sent = 0
         for cid, c in self.contacts.items():
             c = c or {}
             if not c.get("health_alerts"):
                 continue
-            for ch in c.get("channels", ["email"]):
+            for ch in self.admin_channels(c, mode):
                 if ch in exclude:
                     continue
                 if self._deliver(cid, c, ch, f"[Vessel alerts] {subject}", body):

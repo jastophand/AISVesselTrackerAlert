@@ -26,7 +26,14 @@ use_mmsi_filter: false
 # Health checks (alerts go to people with "system health alerts" ticked)
 feed_silence_minutes: ${FEED_SILENCE_MINUTES:-10}          # connected but no position reports
 disconnect_alert_minutes: ${DISCONNECT_ALERT_MINUTES:-5}   # not connected
+# These go to Telegram/ntfy first. Email is sent only if the problem lasts this long.
+quiet_problems: [disconnected, silent]
+outage_email_minutes: ${OUTAGE_EMAIL_MINUTES:-30}
 send_failures_before_alert: 3                              # failed sends/checks in a row
+feed:                                                      # AISStream connection tuning
+  open_timeout_s: ${FEED_OPEN_TIMEOUT_S:-30}               # how long to wait for the connection to open
+  ping_interval_s: 20
+  ping_timeout_s: ${FEED_PING_TIMEOUT_S:-60}               # how long a missing reply is tolerated
 probe_minutes: 5                                           # how often to test email/ntfy/Telegram are reachable
 heartbeat:                                                 # optional external watchdog ping
   url: ${HEARTBEAT_URL}

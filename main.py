@@ -11,6 +11,9 @@ import argparse
 import asyncio
 import json
 import os
+import random
+import socket
+import ssl
 import time
 
 import websockets
@@ -21,7 +24,38 @@ from settings import expand_env, load_yaml
 from telegram_bot import Bot
 from tracker import Tracker, Watchlist, apply_zones, read_zones
 
-URL = "wss://stream.aisstream.io/v0/stream"
+HOST = "stream.aisstream.io"
+URL = f"wss://{HOST}/v0/stream"
+
+
+def diagnose(host=HOST, port=443, timeout=5.0):
+    """One line saying how far a connection to the feed gets (DNS, TCP, TLS).
+
+    Run after a failed connect so the log shows where it is stuck.
+    """
+    out = []
+    try:
+        ips = sorted({i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
+        out.append(f"dns ok ({', '.join(ips[:3])})")
+    except OSError as e:
+        return f"dns failed: {e}"
+    t = time.time()
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except OSError as e:
+        out.append(f"tcp failed after {time.time() - t:.1f}s: {type(e).__name__}")
+        return "; ".join(out)
+    try:
+        out.append(f"tcp ok {time.time() - t:.1f}s")
+        t = time.time()
+        try:
+            with ssl.create_default_context().wrap_socket(sock, server_hostname=host):
+                out.append(f"tls ok {time.time() - t:.1f}s")
+        except OSError as e:  # includes ssl.SSLError and timeouts
+            out.append(f"tls failed after {time.time() - t:.1f}s: {type(e).__name__}")
+    finally:
+        sock.close()
+    return "; ".join(out)
 
 
 def build_sub(cfg, watch):
@@ -83,6 +117,9 @@ async def monitor(cfg, health, notifier, watch):
     hb_url = (hb.get("url") or "").strip()
     hb_every = float(hb.get("interval_minutes") or 5) * 60
     last_probe = last_hb = 0.0
+    # Problems in "quiet" go to Telegram/ntfy first; email follows only if it drags on.
+    quiet = set(cfg.get("quiet_problems") or [])
+    email_after = float(cfg.get("outage_email_minutes") or 30) * 60
     raised = {}
     health.write_status(path, health.snapshot(vessels=watch.count()))
     await asyncio.to_thread(
@@ -97,12 +134,22 @@ async def monitor(cfg, health, notifier, watch):
             probs = health.problems()
             for key, (title, text) in probs.items():
                 if key not in raised:
-                    raised[key] = title
+                    mode = "quiet" if key in quiet else "all"
+                    raised[key] = {"title": title, "since": time.time(), "mode": mode, "escalated": mode == "all"}
                     exclude = (key.split(":", 1)[1],) if key.startswith("send:") else ()
-                    await asyncio.to_thread(notifier.send_admin, f"PROBLEM: {title}", text, exclude)
+                    await asyncio.to_thread(notifier.send_admin, f"PROBLEM: {title}", text, exclude, mode)
+                elif not raised[key]["escalated"] and time.time() - raised[key]["since"] >= email_after:
+                    raised[key]["escalated"] = True
+                    await asyncio.to_thread(
+                        notifier.send_admin, f"PROBLEM (still going): {title}", text, (), "email_extra"
+                    )
             for key in [k for k in raised if k not in probs]:
-                title = raised.pop(key)
-                await asyncio.to_thread(notifier.send_admin, f"Recovered: {title}", f"{title} has cleared.")
+                r = raised.pop(key)
+                # everyone who heard about it hears it cleared; email goes out only if it got the problem notice
+                await asyncio.to_thread(
+                    notifier.send_admin, f"Recovered: {r['title']}", f"{r['title']} has cleared.",
+                    (), "all" if r["escalated"] else r["mode"],
+                )
             health.write_status(path, health.snapshot(probs, watch.count()))
             if hb_url and not probs and not cfg.get("dry_run") and time.time() - last_hb >= hb_every:
                 last_hb = time.time()
@@ -114,14 +161,23 @@ async def monitor(cfg, health, notifier, watch):
 
 
 async def feed(cfg, tracker, notifier, watch, health, state):
+    fc = cfg.get("feed") or {}
+    open_timeout = float(fc.get("open_timeout_s") or 30)
+    ping_interval = float(fc.get("ping_interval_s") or 20)
+    ping_timeout = float(fc.get("ping_timeout_s") or 60)
     backoff = 2
+    fails = 0
     while True:
         sub = build_sub(cfg, watch)
         state["sub"] = sub
         got_data = False
         reason = "closed by server"
+        err = None
         try:
-            async with websockets.connect(URL, ping_interval=20) as ws:
+            async with websockets.connect(
+                URL, ping_interval=ping_interval, ping_timeout=ping_timeout,
+                open_timeout=open_timeout, close_timeout=10,
+            ) as ws:
                 state["ws"] = ws
                 await ws.send(json.dumps(sub))
                 health.on_connect()
@@ -143,6 +199,7 @@ async def feed(cfg, tracker, notifier, watch, health, state):
                     if not got_data:
                         got_data = True
                         backoff = 2
+                        fails = 0
                     try:
                         md = msg["MetaData"]
                         pr = msg["Message"]["PositionReport"]
@@ -164,14 +221,19 @@ async def feed(cfg, tracker, notifier, watch, health, state):
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            err = e
             reason = f"{type(e).__name__}: {e}"
         state["ws"] = None
         health.on_disconnect()
         if state.pop("intentional", False):
             await asyncio.sleep(1)
         else:
-            print(f"[warn] feed dropped ({reason}); retrying in {backoff}s")
-            await asyncio.sleep(backoff)
+            delay = backoff * random.uniform(0.75, 1.25)  # jitter, so retries never lock-step
+            print(f"[warn] feed dropped ({reason}); retrying in {delay:.0f}s")
+            fails += 1
+            if isinstance(err, OSError) and fails % 5 == 1:  # first failure of a streak, then every 5th
+                print(f"[diag] {await asyncio.to_thread(diagnose)}")
+            await asyncio.sleep(delay)
             backoff = min(backoff * 2, 60)  # reset once real data arrives
 
 
