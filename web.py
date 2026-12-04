@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import store
+import zonemap
 from settings import expand_env
 
 CFG = expand_env(yaml.safe_load(open(os.environ.get("CONFIG", "config.yaml"), encoding="utf-8")))
@@ -67,12 +68,12 @@ select{padding:8px;border:1px solid var(--line);border-radius:6px;background:var
 """
 
 
-def page(title, body, msg="", err="", status=200):
+def page(title, body, msg="", err="", status=200, head=""):
     flash = (f'<p class="ok">{esc(msg)}</p>' if msg else "") + (f'<p class="err">{esc(err)}</p>' if err else "")
     return HTMLResponse(
         f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>
-<style>{CSS}</style></head><body>
+<style>{CSS}</style>{head}</head><body>
 <nav><b>Vessel alerts</b><a href="/">Vessels</a><a href="/contacts">People</a><a href="/zones">Zones</a><a href="/status">Status</a></nav>
 <main>{flash}{body}</main></body></html>""",
         status_code=status,
@@ -405,6 +406,7 @@ def zones_form(vals, saved, msg="", err="", status=200):
     body = f"""<h1>Zones</h1>
 <p class="muted">Enter coordinates as decimal degrees (33.62, -118.26) or degrees and minutes (33 37.2 N, 118 15.6 W).
 The tracker applies changes within a few seconds. Check them against the current NOAA chart or pilot notices.</p>
+{zonemap.BLOCK}
 <form class="card" method="post" action="/zones/save">
 <h2>Pilot station</h2>
 {inp('ps_lat', 'Latitude')}{inp('ps_lon', 'Longitude')}
@@ -423,8 +425,8 @@ The tracker applies changes within a few seconds. Check them against the current
 <p class="muted">The box AISStream sends us. It must be big enough to include the pilot station and the approach to it.</p>
 {inp('bb_s', 'South edge (latitude)')}{inp('bb_n', 'North edge (latitude)')}
 {inp('bb_w', 'West edge (longitude)')}{inp('bb_e', 'East edge (longitude)')}
-<div class="row"><button>Save zones</button></div></form>"""
-    return page("Zones", body, msg, err, status)
+<div class="row"><button>Save zones</button></div></form>{zonemap.SCRIPT}"""
+    return page("Zones", body, msg, err, status, head=zonemap.HEAD)
 
 
 @app.get("/zones", response_class=HTMLResponse)

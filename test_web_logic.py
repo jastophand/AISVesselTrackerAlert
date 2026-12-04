@@ -152,7 +152,9 @@ assert web.vessel_delete(key=key).status_code == 303 and store.load_vessels(V) =
 
 # ---- zones -----------------------------------------------------------------------
 vals = web.zone_values(store.load_zones(Z))
-assert "Pilot station" in web.zones_page().body
+zp = web.zones_page().body
+assert "Pilot station" in zp and 'id="map"' in zp and "leaflet@1.9.4" in zp and "function init()" in zp
+assert zp.count('name="ps_lat"') == 1 and zp.count('name="pl_points"') == 1, "map must reuse the form fields"
 ok = web.zones_save(**vals)
 assert ok.status_code == 303, ok.body
 r = web.zones_save(**dict(vals, ps_lat="33 37.2 N", ps_lon="118 15.6 W", ps_radius="2"))
